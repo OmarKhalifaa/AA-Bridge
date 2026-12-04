@@ -68,6 +68,10 @@ class AaSessionProbe(
         private const val SHUTDOWN_ACK_TIMEOUT_MS = 1_000L
         private const val SENSOR_NIGHT_MODE = 10L
 
+        /** SensorBatch{driving_status (13) = DrivingStatusData{status = UNRESTRICTED (0)}}, as openauto sends. */
+        internal val DRIVING_UNRESTRICTED: ByteArray =
+            AaProtobuf.Writer().message(13, AaProtobuf.Writer().int(1, 0).build()).build()
+
         @Volatile
         var active: AaSessionProbe? = null
             private set
@@ -737,6 +741,11 @@ class AaSessionProbe(
                         if (sensorType == SENSOR_NIGHT_MODE) {
                             nightSensorStarted = true
                             sendNightIfChanged()
+                        }
+                        if (sensorType == AaServiceDiscovery.SENSOR_DRIVING_STATUS_DATA.toLong()) {
+                            // Without a status AA assumes the car is moving and blocks "Go to phone" (#38, #35).
+                            logger.log("TX SENSOR_EVENT driving=unrestricted")
+                            channel.sendChannelSpecific(message.channelId, AaFraming.MSG_SENSOR_EVENT, DRIVING_UNRESTRICTED)
                         }
                     }
                     continue
