@@ -99,29 +99,24 @@ object ShizukuServerStarter {
             // Wait for Android Auto settings screen to settle.
             Thread.sleep(1500)
 
-            val settingsXml = dumpUiHierarchyWithRetry()
-            if (settingsXml.isNullOrBlank()) {
-                Log.w(TAG, "Failed to dump Android Auto settings UI")
-                showToast(appContext, "AA auto-start: UI dump failed")
-                return
+            val (settingsXml, settingsErr) = dumpUiHierarchyWithRetry()
+            val overflow = settingsXml?.let { findOverflowButton(it) }
+            if (overflow != null) {
+                Log.i(TAG, "Tapping overflow button at (${overflow.x}, ${overflow.y})")
+                runShell("input tap ${overflow.x} ${overflow.y}")
+            } else {
+                // Fallback when uiautomator dump fails or ⋮ isn't found: KEYCODE_MENU opens the overflow menu.
+                Log.w(TAG, "Overflow tap fallback via KEYCODE_MENU (dumpErr=$settingsErr)")
+                runShell("input keyevent 82")
             }
-
-            val overflow = findOverflowButton(settingsXml)
-            if (overflow == null) {
-                Log.w(TAG, "Could not locate overflow (⋮) button in Android Auto settings")
-                showToast(appContext, "AA auto-start: ⋮ button not found")
-                return
-            }
-            Log.i(TAG, "Tapping overflow button at (${overflow.x}, ${overflow.y})")
-            runShell("input tap ${overflow.x} ${overflow.y}")
 
             // Wait for overflow menu popup.
             Thread.sleep(700)
 
-            val menuXml = dumpUiHierarchyWithRetry()
+            val (menuXml, menuErr) = dumpUiHierarchyWithRetry()
             if (menuXml.isNullOrBlank()) {
-                Log.w(TAG, "Failed to dump Android Auto overflow menu UI")
-                showToast(appContext, "AA auto-start: menu dump failed")
+                Log.w(TAG, "Failed to dump Android Auto overflow menu UI: $menuErr")
+                showToast(appContext, "AA auto-start: menu dump failed (${menuErr.take(60)})")
                 return
             }
 
@@ -162,7 +157,7 @@ object ShizukuServerStarter {
 
     private fun showToast(appContext: Context, message: String) {
         android.os.Handler(android.os.Looper.getMainLooper()).post {
-            android.widget.Toast.makeText(appContext, message, android.widget.Toast.LENGTH_SHORT).show()
+            android.widget.Toast.makeText(appContext, message, android.widget.Toast.LENGTH_LONG).show()
         }
     }
 
@@ -171,14 +166,22 @@ object ShizukuServerStarter {
         runShell("am start -n $component --activity-reorder-to-front")
     }
 
-    private fun dumpUiHierarchyWithRetry(attempts: Int = 3): String? {
+    private fun dumpUiHierarchyWithRetry(attempts: Int = 2): Pair<String?, String> {
+        var lastErr = "empty"
+        val commands = listOf(
+            "uiautomator dump --compressed /dev/tty 2>&1",
+            "rm -f $DUMP_PATH && uiautomator dump --compressed $DUMP_PATH 2>&1 && cat $DUMP_PATH",
+        )
         repeat(attempts) { attempt ->
-            val out = runShell("rm -f $DUMP_PATH && uiautomator dump $DUMP_PATH 2>&1 && cat $DUMP_PATH")
-            if (out != null && out.contains("<hierarchy")) return out
-            Log.w(TAG, "uiautomator dump attempt ${attempt + 1} failed: ${out?.take(200)}")
-            if (attempt + 1 < attempts) Thread.sleep(600)
+            for (cmd in commands) {
+                val out = runShell(cmd)
+                if (out != null && out.contains("<hierarchy")) return out to ""
+                lastErr = out?.trim()?.ifEmpty { "empty" } ?: "shell null"
+                Log.w(TAG, "uiautomator dump attempt ${attempt + 1} failed: ${lastErr.take(200)}")
+            }
+            if (attempt + 1 < attempts) Thread.sleep(500)
         }
-        return null
+        return null to lastErr
     }
 
     /** Executes a shell command through Shizuku's privileged process API. */
