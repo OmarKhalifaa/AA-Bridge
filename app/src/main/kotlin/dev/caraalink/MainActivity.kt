@@ -14,12 +14,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import dev.caraalink.aa.AaAutoStartAccessibilityService
 import dev.caraalink.aa.AaSessionProbe
 import dev.caraalink.aa.AaTlsReceiver
 import dev.caraalink.aa.AaVersionProbe
-import dev.caraalink.aa.ShizukuServerStarter
 import dev.caraalink.service.UsbLinkForegroundService
-import rikka.shizuku.Shizuku
 import dev.caraalink.settings.AppSettings
 import dev.caraalink.ui.AboutScreen
 import dev.caraalink.ui.HelpScreen
@@ -41,18 +40,8 @@ class MainActivity : ComponentActivity() {
     // Set where the intent arrives (onCreate/onNewIntent), read in onResume: onStart runs before onNewIntent.
     private var carLaunchPending = false
 
-    private val shizukuPermissionListener =
-        Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
-            if (requestCode == ShizukuServerStarter.PERMISSION_REQUEST_CODE &&
-                grantResult == android.content.pm.PackageManager.PERMISSION_GRANTED
-            ) {
-                ShizukuServerStarter.onPermissionGranted(this)
-            }
-        }
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        Shizuku.addRequestPermissionResultListener(shizukuPermissionListener)
         // The app is always dark, so the system bar icons stay light even in the phone's light mode.
         enableEdgeToEdge(
             androidx.activity.SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
@@ -195,18 +184,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        ShizukuServerStarter.tryAutoStartOnLaunch(this)
+        AaAutoStartAccessibilityService.requestAutoStart(this)
         // Opening the app connects to the remembered car; the cable and a running attempt both win.
         // Without Nearby devices the scan can only fail; Home's Connect without a cable asks for it instead.
         val canScan = checkSelfPermission(dev.caraalink.ui.NEARBY_PERMISSION) == android.content.pm.PackageManager.PERMISSION_GRANTED
         if (canScan && dev.caraalink.ui.shouldAutoConnect(dev.caraalink.connection.ConnectionStateHolder.snapshot, AppSettings.wirelessCar(this) != null)) {
             dev.caraalink.ui.startWireless(this)
         }
-    }
-
-    override fun onDestroy() {
-        Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener)
-        super.onDestroy()
     }
 
     /** The car's USB attach opens the app right as the driver sets off; no pop-up then. */
