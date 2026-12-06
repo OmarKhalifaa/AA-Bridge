@@ -96,29 +96,32 @@ object ShizukuServerStarter {
                 return
             }
 
-            // Wait for Android Auto settings screen to render.
-            Thread.sleep(1200)
+            // Wait for Android Auto settings screen to settle.
+            Thread.sleep(1500)
 
-            val settingsXml = dumpUiHierarchy()
+            val settingsXml = dumpUiHierarchyWithRetry()
             if (settingsXml.isNullOrBlank()) {
                 Log.w(TAG, "Failed to dump Android Auto settings UI")
+                showToast(appContext, "AA auto-start: UI dump failed")
                 return
             }
 
             val overflow = findOverflowButton(settingsXml)
             if (overflow == null) {
                 Log.w(TAG, "Could not locate overflow (⋮) button in Android Auto settings")
+                showToast(appContext, "AA auto-start: ⋮ button not found")
                 return
             }
             Log.i(TAG, "Tapping overflow button at (${overflow.x}, ${overflow.y})")
             runShell("input tap ${overflow.x} ${overflow.y}")
 
             // Wait for overflow menu popup.
-            Thread.sleep(600)
+            Thread.sleep(700)
 
-            val menuXml = dumpUiHierarchy()
+            val menuXml = dumpUiHierarchyWithRetry()
             if (menuXml.isNullOrBlank()) {
                 Log.w(TAG, "Failed to dump Android Auto overflow menu UI")
+                showToast(appContext, "AA auto-start: menu dump failed")
                 return
             }
 
@@ -131,6 +134,7 @@ object ShizukuServerStarter {
             val startItem = findStartServerItem(menuXml)
             if (startItem == null) {
                 Log.w(TAG, "Could not locate 'Start head unit server' in overflow menu")
+                showToast(appContext, "AA auto-start: 'Start head unit server' not found")
                 return
             }
             Log.i(TAG, "Tapping 'Start head unit server' at (${startItem.x}, ${startItem.y})")
@@ -156,14 +160,25 @@ object ShizukuServerStarter {
         }
     }
 
+    private fun showToast(appContext: Context, message: String) {
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            android.widget.Toast.makeText(appContext, message, android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+
     private fun returnToApp(appContext: Context) {
         val component = "${appContext.packageName}/dev.caraalink.MainActivity"
         runShell("am start -n $component --activity-reorder-to-front")
     }
 
-    private fun dumpUiHierarchy(): String? {
-        val out = runShell("uiautomator dump $DUMP_PATH >/dev/null 2>&1 && cat $DUMP_PATH")
-        return out?.takeIf { it.contains("<hierarchy") }
+    private fun dumpUiHierarchyWithRetry(attempts: Int = 3): String? {
+        repeat(attempts) { attempt ->
+            val out = runShell("rm -f $DUMP_PATH && uiautomator dump $DUMP_PATH 2>&1 && cat $DUMP_PATH")
+            if (out != null && out.contains("<hierarchy")) return out
+            Log.w(TAG, "uiautomator dump attempt ${attempt + 1} failed: ${out?.take(200)}")
+            if (attempt + 1 < attempts) Thread.sleep(600)
+        }
+        return null
     }
 
     /** Executes a shell command through Shizuku's privileged process API. */
@@ -199,28 +214,51 @@ object ShizukuServerStarter {
         return TapPoint((left + right) / 2, (top + bottom) / 2)
     }
 
+    private fun parseRect(bounds: String): IntArray? {
+        val m = boundsRegex.find(bounds) ?: return null
+        return intArrayOf(
+            m.groupValues[1].toInt(),
+            m.groupValues[2].toInt(),
+            m.groupValues[3].toInt(),
+            m.groupValues[4].toInt(),
+        )
+    }
+
     internal fun findOverflowButton(xml: String): TapPoint? {
         val overflowDescs = listOf(
             "more options",
             "المزيد من الخيارات",
+            "overflow",
         )
+        var toolbarFallback: Pair<Int, TapPoint>? = null
         for (match in nodeRegex.findAll(xml)) {
             val attrs = parseAttrs(match.groupValues[1])
-            val desc = attrs["content-desc"]?.lowercase() ?: continue
+            val desc = attrs["content-desc"]?.lowercase().orEmpty()
+            val bounds = attrs["bounds"] ?: continue
             if (overflowDescs.any { desc.contains(it) }) {
-                val bounds = attrs["bounds"] ?: continue
                 return parseBounds(bounds)
             }
+            // Fallback: rightmost clickable ImageView/ImageButton in the top app bar.
+            val cls = attrs["class"].orEmpty()
+            if (attrs["clickable"] == "true" && (cls.endsWith("ImageView") || cls.endsWith("ImageButton"))) {
+                val rect = parseRect(bounds) ?: continue
+                if (rect[1] < 320 && rect[3] < 400) {
+                    val right = rect[2]
+                    if (toolbarFallback == null || right > toolbarFallback.first) {
+                        toolbarFallback = right to TapPoint((rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2)
+                    }
+                }
+            }
         }
-        return null
+        return toolbarFallback?.second
     }
 
     internal fun findStartServerItem(xml: String): TapPoint? {
         for (match in nodeRegex.findAll(xml)) {
             val attrs = parseAttrs(match.groupValues[1])
-            val text = attrs["text"]?.lowercase() ?: continue
-            val isStart = (text.contains("start") && text.contains("head unit server")) ||
-                (text.contains("بدء") && text.contains("خادم"))
+            val label = "${attrs["text"].orEmpty()} ${attrs["content-desc"].orEmpty()}".lowercase()
+            val isStart = (label.contains("start") && label.contains("head unit server")) ||
+                (label.contains("بدء") && label.contains("خادم"))
             if (isStart) {
                 val bounds = attrs["bounds"] ?: continue
                 return parseBounds(bounds)
@@ -232,9 +270,9 @@ object ShizukuServerStarter {
     internal fun isServerAlreadyRunningInMenu(xml: String): Boolean {
         for (match in nodeRegex.findAll(xml)) {
             val attrs = parseAttrs(match.groupValues[1])
-            val text = attrs["text"]?.lowercase() ?: continue
-            val isStop = (text.contains("stop") && text.contains("head unit server")) ||
-                (text.contains("إيقاف") && text.contains("خادم"))
+            val label = "${attrs["text"].orEmpty()} ${attrs["content-desc"].orEmpty()}".lowercase()
+            val isStop = (label.contains("stop") && label.contains("head unit server")) ||
+                (label.contains("إيقاف") && label.contains("خادم"))
             if (isStop) return true
         }
         return false
