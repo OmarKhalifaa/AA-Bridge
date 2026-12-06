@@ -237,7 +237,7 @@ class UsbLinkForegroundService : Service() {
         adbProbe?.stop()
         session?.stop()
         lateinit var s: CarSession
-        s = CarSession(this, accessory, showSupportPage = supportPageDue(fresh)) { reason ->
+        s = CarSession(this, accessory) { reason ->
             handler.post {
                 Log.i(TAG, "session ended: $reason")
                 // A replaced session's end must not stop the service under the new one.
@@ -367,7 +367,7 @@ class UsbLinkForegroundService : Service() {
         session?.stop()
         session = null
         lateinit var s: CarSession
-        s = CarSession(this, null, keepAndroidAuto = true, showSupportPage = supportPageDue(fresh)) { reason -> handler.post { if (session === s) onWirelessSessionEnded(reason) } }
+        s = CarSession(this, null, keepAndroidAuto = true) { reason -> handler.post { if (session === s) onWirelessSessionEnded(reason) } }
         session = s
         s.startWireless()
     }
@@ -523,11 +523,6 @@ class UsbLinkForegroundService : Service() {
             .build()
         runCatching { getSystemService(NotificationManager::class.java).notify(OPEN_TO_RECONNECT_ID, n) }
     }
-
-    /** Reconnects pass fresh=false, so a drive that's already going never gets the page. */
-    private fun supportPageDue(fresh: Boolean): Boolean = fresh && dev.caraalink.aa.AaSessionProbe.active == null &&
-        dev.caraalink.support.SupportAsk.isDue(AppSettings.supportHelped(this), AppSettings.supported(this),
-            AppSettings.supportCarPageShownAt(this), System.currentTimeMillis(), dev.caraalink.support.SupportAsk.CAR_PAGE_INTERVAL_MS)
 
     /** Transport-level read/write failure, as opposed to a clean close or a real unplug. */
     private fun isTransportIoFailure(reason: String): Boolean =
